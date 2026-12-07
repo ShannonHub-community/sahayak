@@ -21,8 +21,9 @@ import json
 import logging
 import os
 import random
+import uuid
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Dict, List, Optional, Tuple, Union
 from uuid import UUID
 
 import httpx
@@ -37,6 +38,12 @@ logger = logging.getLogger(__name__)
 LYZR_BASE_URL = "https://agent-prod.studio.lyzr.ai"
 LYZR_CREATE_AGENT_URL = f"{LYZR_BASE_URL}/v3/agents/"
 LYZR_CHAT_URL = f"{LYZR_BASE_URL}/v3/inference/chat/"
+OPENAI_CHAT_COMPLETIONS_URL = "https://api.openai.com/v1/chat/completions"
+
+
+def _generate_session_id(prefix: str = "sahayak-chat") -> str:
+    """Generates a unique session identifier for Lyzr inference calls."""
+    return f"{prefix}-{uuid.uuid4()}"
 
 _AGENT_NAME = "Sahayak Disaster Response Logistics Expert"
 _AGENT_DESCRIPTION = (
@@ -396,29 +403,50 @@ async def _create_lyzr_chat_agent(api_key: str, http_client: httpx.AsyncClient) 
     return str(agent_id)
 
 
-async def _call_lyzr_inference(
+def _is_session_not_found_response(status_code: int, body_text: str) -> bool:
+    """Returns True when Lyzr rejects an inference call with a 404 'Session not found' error."""
+    return status_code == 404 and "session not found" in (body_text or "").lower()
+
+
+async def _call_lyzr_inference_with_session(
     api_key: str,
     agent_id: str,
     user_message: str,
     session_id: str,
     http_client: httpx.AsyncClient,
-) -> str:
+) -> Tuple[str, str]:
     """
-    Sends the user prompt to the Lyzr agent and returns the raw response string.
+    Sends the user prompt to the Lyzr agent and returns (raw_response, active_session_id).
+    If Lyzr returns a 404 containing 'Session not found', automatically generates a fresh
+    unique session_id and retries the inference call once.
     """
-    payload = {
-        "user_id": "sahayak-ai-decision-system",
-        "agent_id": agent_id,
-        "session_id": session_id,
-        "message": user_message,
-    }
+    active_session_id = (session_id or "").strip() or _generate_session_id("sahayak-session")
     headers = {
         "x-api-key": api_key,
         "Content-Type": "application/json",
         "accept": "application/json",
     }
 
+    payload = {
+        "user_id": "sahayak-ai-decision-system",
+        "agent_id": agent_id,
+        "session_id": active_session_id,
+        "message": user_message,
+    }
+
     resp = await http_client.post(LYZR_CHAT_URL, json=payload, headers=headers, timeout=60.0)
+
+    if _is_session_not_found_response(resp.status_code, resp.text):
+        fresh_session_id = _generate_session_id("sahayak-chat")
+        logger.warning(
+            "Lyzr inference returned 404 Session not found for session_id=%s; "
+            "retrying once with fresh session_id=%s",
+            active_session_id,
+            fresh_session_id,
+        )
+        active_session_id = fresh_session_id
+        payload = {**payload, "session_id": active_session_id}
+        resp = await http_client.post(LYZR_CHAT_URL, json=payload, headers=headers, timeout=60.0)
 
     if resp.status_code != 200:
         raise RuntimeError(
@@ -439,7 +467,78 @@ async def _call_lyzr_inference(
             f"Lyzr inference returned an empty response body. Full payload: {data}"
         )
 
-    return str(raw_text).strip()
+    return str(raw_text).strip(), active_session_id
+
+
+async def _call_lyzr_inference(
+    api_key: str,
+    agent_id: str,
+    user_message: str,
+    session_id: str,
+    http_client: httpx.AsyncClient,
+) -> str:
+    """
+    Sends the user prompt to the Lyzr agent and returns the raw response string.
+    """
+    raw_text, _ = await _call_lyzr_inference_with_session(
+        api_key=api_key,
+        agent_id=agent_id,
+        user_message=user_message,
+        session_id=session_id,
+        http_client=http_client,
+    )
+    return raw_text
+
+
+async def _call_openai_chat_fallback(
+    openai_api_key: str,
+    system_prompt: str,
+    user_message: str,
+    http_client: httpx.AsyncClient,
+    model: str = "gpt-4o-mini",
+) -> str:
+    """
+    Fallback conversational completion via OpenAI Chat Completions API when Lyzr fails
+    and OPENAI_API_KEY is configured.
+    """
+    payload = {
+        "model": model,
+        "messages": [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_message},
+        ],
+        "temperature": 0.3,
+    }
+    headers = {
+        "Authorization": f"Bearer {openai_api_key}",
+        "Content-Type": "application/json",
+    }
+
+    resp = await http_client.post(
+        OPENAI_CHAT_COMPLETIONS_URL,
+        json=payload,
+        headers=headers,
+        timeout=60.0,
+    )
+
+    if resp.status_code != 200:
+        raise RuntimeError(
+            f"OpenAI fallback call failed [{resp.status_code}]: {resp.text}"
+        )
+
+    data = resp.json()
+    choices = data.get("choices") or []
+    content = ""
+    if choices and isinstance(choices[0], dict):
+        message = choices[0].get("message") or {}
+        content = message.get("content") or ""
+
+    if not str(content).strip():
+        raise RuntimeError(
+            f"OpenAI fallback returned an empty response body. Full payload: {data}"
+        )
+
+    return str(content).strip()
 
 
 def _parse_ai_json(raw_text: str) -> Dict[str, Any]:
@@ -591,16 +690,24 @@ async def generate_ai_recommendation(
     return ai_directive
 
 
-async def generate_chat_response(user_message: str) -> str:
+async def generate_chat_response_with_session(
+    user_message: str,
+    session_id: Optional[str] = None,
+) -> Dict[str, str]:
     """
     Conversational Intelligence Assistant:
     1. Fetches a high-level summary of the live database state (active SOS incidents,
        available resource stock, active workforce, and risk scores).
     2. Builds a concise situation context block.
-    3. Calls the Lyzr AI chat agent to produce a clean, readable text response.
+    3. Calls the Lyzr AI chat agent with a unique session_id (retrying once with a fresh
+       session_id on 404 'Session not found').
+    4. Falls back cleanly to OpenAI Chat Completions if OPENAI_API_KEY is configured and
+       Lyzr fails after retry.
+    Returns {"reply": str, "session_id": str}.
     """
     api_key = os.environ.get("LYZR_API_KEY", "").strip()
-    if not api_key:
+    openai_api_key = os.environ.get("OPENAI_API_KEY", "").strip()
+    if not api_key and not openai_api_key:
         raise RuntimeError("LYZR_API_KEY environment variable is not set.")
 
     client = await get_async_supabase_client()
@@ -716,11 +823,45 @@ INSTRUCTIONS:
 Answer the officer's question accurately and concisely based on the live context above. Note that for flood markers in twin_state, severity counts like 42 or 26 often denote depth in decimeters (e.g. 42 = 4.2m). Reference specific landmarks, locations, depths, and resource figures from the data. Do NOT format your reply as JSON. Reply with clear, professional plain text or markdown bullets if helpful.
 """
 
-    session_id = f"sahayak-chat-session-{datetime.now(timezone.utc).strftime('%Y%m%d%H')}"
+    active_session_id = (session_id or "").strip() or _generate_session_id("sahayak-chat")
 
-    # 3. Call Lyzr AI conversational agent
+    # 3. Call Lyzr AI conversational agent (with 404 retry & OpenAI fallback)
     async with httpx.AsyncClient() as http_client:
-        agent_id = await _create_lyzr_chat_agent(api_key, http_client)
-        reply_text = await _call_lyzr_inference(api_key, agent_id, context_prompt, session_id, http_client)
+        if api_key:
+            try:
+                agent_id = await _create_lyzr_chat_agent(api_key, http_client)
+                reply_text, active_session_id = await _call_lyzr_inference_with_session(
+                    api_key=api_key,
+                    agent_id=agent_id,
+                    user_message=context_prompt,
+                    session_id=active_session_id,
+                    http_client=http_client,
+                )
+                return {"reply": reply_text, "session_id": active_session_id}
+            except Exception as lyzr_err:
+                if not openai_api_key:
+                    raise
+                logger.warning(
+                    "Lyzr chat inference failed (%s); falling back to OPENAI_API_KEY.",
+                    lyzr_err,
+                )
 
-    return reply_text
+        reply_text = await _call_openai_chat_fallback(
+            openai_api_key=openai_api_key,
+            system_prompt=_CHAT_SYSTEM_PROMPT,
+            user_message=context_prompt,
+            http_client=http_client,
+        )
+        return {"reply": reply_text, "session_id": active_session_id}
+
+
+async def generate_chat_response(
+    user_message: str,
+    session_id: Optional[str] = None,
+) -> str:
+    """Backwards-compatible wrapper returning only the reply text."""
+    result = await generate_chat_response_with_session(
+        user_message=user_message,
+        session_id=session_id,
+    )
+    return result["reply"]

@@ -479,11 +479,53 @@ function AiPlanDisplay({ aiPlan }: { aiPlan: AiProposedPlan }) {
 // ---------------------------------------------------------------------------
 // Chat Interface Component ("Ask AI" View)
 // ---------------------------------------------------------------------------
+const CHAT_SESSION_STORAGE_KEY = "sahayak_ai_chat_session_id";
+
+function generateChatSessionId(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return `sahayak-chat-${crypto.randomUUID()}`;
+  }
+  return `sahayak-chat-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function getOrCreateChatSessionId(): string {
+  if (typeof window === "undefined") {
+    return "";
+  }
+  try {
+    const existing = window.localStorage.getItem(CHAT_SESSION_STORAGE_KEY);
+    if (existing && existing.trim()) {
+      return existing.trim();
+    }
+    const fresh = generateChatSessionId();
+    window.localStorage.setItem(CHAT_SESSION_STORAGE_KEY, fresh);
+    return fresh;
+  } catch {
+    return generateChatSessionId();
+  }
+}
+
+function persistChatSessionId(sessionId: string): void {
+  if (typeof window === "undefined" || !sessionId.trim()) {
+    return;
+  }
+  try {
+    window.localStorage.setItem(CHAT_SESSION_STORAGE_KEY, sessionId.trim());
+  } catch {
+    // localStorage unavailable
+  }
+}
+
 function ChatInterface() {
   const [messages, setMessages] = useState<ChatMessage[]>(INITIAL_CHAT_MESSAGES);
   const [input, setInput] = useState("");
   const [isTyping, setIsTyping] = useState(false);
+  const [sessionId, setSessionId] = useState<string>("");
   const scrollRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    setSessionId(getOrCreateChatSessionId());
+  }, []);
 
   useEffect(() => {
     if (scrollRef.current) {
@@ -491,9 +533,29 @@ function ChatInterface() {
     }
   }, [messages, isTyping]);
 
+  const handleNewChat = useCallback(() => {
+    if (isTyping) return;
+    const freshSessionId = generateChatSessionId();
+    persistChatSessionId(freshSessionId);
+    setSessionId(freshSessionId);
+    setMessages([
+      {
+        ...INITIAL_CHAT_MESSAGES[0],
+        timestamp: new Date().toISOString(),
+      },
+    ]);
+    setInput("");
+  }, [isTyping]);
+
   const handleSend = async () => {
     const text = input.trim();
     if (!text || isTyping) return;
+
+    const activeSessionId = sessionId || getOrCreateChatSessionId() || generateChatSessionId();
+    if (!sessionId) {
+      setSessionId(activeSessionId);
+      persistChatSessionId(activeSessionId);
+    }
 
     const userMsg: ChatMessage = {
       id: `usr-${Date.now()}`,
@@ -510,7 +572,10 @@ function ChatInterface() {
       const resp = await fetch(`${API_BASE}/api/v1/ai-decision/chat`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ message: text }),
+        body: JSON.stringify({
+          message: text,
+          session_id: activeSessionId,
+        }),
       });
 
       if (!resp.ok) {
@@ -526,6 +591,13 @@ function ChatInterface() {
       }
 
       const data = await resp.json();
+      if (typeof data?.session_id === "string" && data.session_id.trim()) {
+        const returnedSessionId = data.session_id.trim();
+        if (returnedSessionId !== activeSessionId) {
+          setSessionId(returnedSessionId);
+          persistChatSessionId(returnedSessionId);
+        }
+      }
       const aiReply = data?.reply || "No response received from intelligence assistant.";
 
       const aiMsg: ChatMessage = {
@@ -537,6 +609,11 @@ function ChatInterface() {
       setMessages((prev) => [...prev, aiMsg]);
     } catch (err: unknown) {
       const errorDetail = err instanceof Error ? err.message : "Chat connection error.";
+      if (errorDetail.toLowerCase().includes("session not found")) {
+        const rotatedSessionId = generateChatSessionId();
+        setSessionId(rotatedSessionId);
+        persistChatSessionId(rotatedSessionId);
+      }
       const errorMsg: ChatMessage = {
         id: `ai-err-${Date.now()}`,
         role: "ai",
@@ -551,6 +628,23 @@ function ChatInterface() {
 
   return (
     <div className="flex flex-col h-full overflow-hidden bg-slate-50">
+      {/* Chat Session Toolbar */}
+      <div className="shrink-0 px-4 py-2 border-b border-slate-200 bg-white flex items-center justify-between">
+        <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+          Intelligence Chat
+        </span>
+        <button
+          type="button"
+          onClick={handleNewChat}
+          disabled={isTyping}
+          title="Start a new chat with a fresh session ID"
+          className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[10px] font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-200 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+        >
+          <RefreshCw size={10} />
+          New Chat
+        </button>
+      </div>
+
       {/* Messages Scroll Area */}
       <div
         ref={scrollRef}

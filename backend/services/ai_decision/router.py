@@ -25,7 +25,7 @@ from services.ai_decision.orchestrator import (
     unregister_ws_client,
 )
 from services.ai_decision.staleness import check_staleness
-from services.ai_decision.reasoning import generate_chat_response
+from services.ai_decision.reasoning import generate_chat_response_with_session
 
 logger = logging.getLogger(__name__)
 
@@ -58,6 +58,7 @@ class RejectRequest(BaseModel):
 
 class ChatRequest(BaseModel):
     message: str = Field(..., min_length=1, description="Natural language question for the AI intelligence assistant")
+    session_id: Optional[str] = Field(default=None, description="Unique chat session identifier for conversation continuity")
 
 
 # ---------------------------------------------------------------------------
@@ -69,11 +70,13 @@ async def chat_with_ai(request: ChatRequest) -> Dict[str, str]:
     """
     Conversational Disaster Intelligence Endpoint:
     Processes commander natural language queries with live telemetry context
-    and returns concise answers via Lyzr AI.
+    and returns concise answers via Lyzr AI (or OpenAI fallback if configured).
     """
     try:
-        reply_text = await generate_chat_response(request.message)
-        return {"reply": reply_text}
+        return await generate_chat_response_with_session(
+            user_message=request.message,
+            session_id=request.session_id,
+        )
     except Exception as e:
         logger.error(f"Chat API error: {e}")
         raise HTTPException(status_code=500, detail=f"Intelligence chat failed: {str(e)}")
