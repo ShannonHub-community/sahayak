@@ -99,4 +99,6 @@ We believe in presenting exactly what works today — not more, not less.
 
 **The Try-Catchers** — Smart India Hackathon 2026
 
+See [Team Contributions](docs/CONTRIBUTIONS.md) for a detailed breakdown of global ownership and module-level engineering across the 6-member team.
+
 ---
