@@ -4,7 +4,7 @@
 
 The Sahayak backend is organized as a modular FastAPI application.
 
-The architecture is designed for a five-person development team where each
+The architecture is designed for a six-member development team where each
 developer can work independently on a feature while minimizing conflicts
 between feature implementations.
 
@@ -22,24 +22,41 @@ The backend follows three main principles:
 backend/
 ├── main.py
 │
+├── database/
+│   ├── __init__.py
+│   └── local_sqlite.py
+│
+├── routers/
+│   ├── __init__.py
+│   └── citizen_router.py
+│
 ├── services/
-│   ├── twin_aggregator/
-│   ├── ticket_service/
-│   ├── news_report/
-│   ├── resource_service/
-│   ├── donation_service/
-│   ├── registration_service/
-│   ├── sos_service/
+│   ├── ai_decision/
+│   ├── audit_log/
 │   ├── donation_portal/
-│   ├── workforce_orchestrator/
-│   └── flood_engine/
+│   ├── donation_service/
+│   ├── flood_engine/
+│   ├── news_report/
+│   ├── pdna_service/
+│   ├── registration_service/
+│   ├── resource_service/
+│   ├── sos_service/
+│   ├── twin_aggregator/
+│   └── workforce_orchestrator/
 │
 └── shared/
-````
+    ├── __init__.py
+    ├── config.py
+    └── supabase.py
+```
 
 The `services/` directory contains feature-specific backend implementations.
 
-The `shared/` directory contains infrastructure used by multiple services.
+The `routers/` directory holds cross-cutting gateway routers such as `citizen_router.py` (IVR emergency telephony intake).
+
+The `database/` directory provides the local SQLite fallback (`local_sqlite.py`) for news alerts and audit records.
+
+The `shared/` directory contains infrastructure used by multiple services (`config.py` and `supabase.py`).
 
 ---
 
@@ -111,11 +128,7 @@ sos_service/
 └── tests/
 ```
 
-The detailed rules for individual services are defined in:
-
-```text
-docs/backend/SERVICE_BLUEPRINT.md
-```
+The detailed rules for individual services are defined in [SERVICE_BLUEPRINT.md](SERVICE_BLUEPRINT.md).
 
 ---
 
@@ -220,12 +233,13 @@ PostgreSQL
 Supabase
 ```
 
-PostGIS will be used where geographic functionality is required.
+PostGIS is used where geographic functionality is required. For local/edge resilience, `backend/database/local_sqlite.py` (as well as service-local SQLite stores in `pdna_service/database.py` and `sos_service/shared/database.py`) provides offline-capable persistence.
 
-The database structure has one source of truth:
+The primary relational database structure has one source of truth:
 
 ```text
 database/schema.sql
+database/migrations/001_ai_decision_tables.sql
 ```
 
 Feature developers must not independently create competing table definitions
@@ -246,15 +260,13 @@ backend/shared/
 
 contains infrastructure shared across multiple services.
 
-Examples may include:
+Examples currently in `backend/shared/`:
 
 ```text
 backend/shared/
+├── __init__.py
 ├── config.py
-├── supabase.py
-├── auth.py
-├── websocket.py
-└── exceptions.py
+└── supabase.py
 ```
 
 These files should only contain genuinely shared functionality.
@@ -269,6 +281,8 @@ The following areas are considered shared and require review before modification
 
 ```text
 backend/main.py
+backend/database/local_sqlite.py
+backend/routers/citizen_router.py
 backend/shared/
 database/schema.sql
 database/migrations/
@@ -284,16 +298,13 @@ Feature-owned code should remain independent whenever possible.
 
 # 11. Authentication
 
-Authentication infrastructure belongs in:
+Shared settings and Supabase clients live in:
 
 ```text
 backend/shared/
 ```
 
-Feature services should consume the shared authentication mechanism.
-
-A feature should not implement its own completely separate authentication
-system.
+Identity verification helpers for citizen flows currently reside inside `backend/services/registration_service/shared/identity_verification.py`, and feature routers should reuse shared dependencies rather than inventing separate authentication systems.
 
 Example:
 
@@ -333,29 +344,28 @@ This prevents different services from using inconsistent configuration.
 
 # 13. WebSocket / Real-Time Architecture
 
-Real-time communication is a shared concern.
+Real-time communication is used across multiple command-center domains via FastAPI WebSocket endpoints and Supabase Realtime.
 
-The shared WebSocket infrastructure belongs under:
+Currently, feature-level WebSocket connection managers are exposed directly by their owning services:
 
-```text
-backend/shared/
-```
-
-Feature services may publish feature-specific events.
+- `backend/services/twin_aggregator/router.py` (`/api/twin_aggregator/ws`)
+- `backend/services/resource_service/router.py` (`/api/v1/resources/ws/resources`)
+- `backend/services/audit_log/router.py` & `service.py`
+- `backend/services/ai_decision/orchestrator.py`
 
 For example:
 
 ```text
-SOS service
+SOS / Twin update
    ↓
-event
+Supabase Realtime / service event
    ↓
-shared WebSocket manager
+Feature WebSocket manager
    ↓
-connected clients
+Connected Next.js clients
 ```
 
-The WebSocket manager should not contain SOS-specific business rules.
+WebSocket managers should remain thin transport layers without embedding domain business rules.
 
 ---
 
@@ -515,35 +525,33 @@ Shared infrastructure should have its own tests where appropriate.
 
 ---
 
-# 20. Five-Person Development Model
+# 20. Six-Member Development Model
 
-The repository is designed around five developers.
+The repository is structured for a six-member team (see [Team Contributions](../CONTRIBUTIONS.md) for the complete global and module-level ownership matrix).
 
-Each developer should primarily work within their assigned feature.
-
-Example:
+Each developer primarily works within their assigned feature boundary:
 
 ```text
-Developer A
-→ SOS
+Ganesh Gorad
+→ Architecture, AI Decision System, Digital Twin, PDNA Admin, BLE Mesh, IVR
 
-Developer B
-→ Digital Twin
+Ankush Pal
+→ Database (PostGIS/Supabase), Flood Engine, SOS / Registration / PDNA / News backends
 
-Developer C
-→ Resource / Donation
+Harsh Jawale
+→ Workforce Orchestrator, Donation Portal & Coordinator, Demo & Architecture Docs
 
-Developer D
-→ Registration / News
+Adwaith Pradeep
+→ Resource Ledger, Audit Log, Public Comms (Alerts & 3-Tier TTS), Pitch Deck
 
-Developer E
-→ Workforce / Flood Engine
+Rishabh Nagpure
+→ Citizen Portal Frontends (Registration, SOS, News & Report)
+
+Amruta Dhepe
+→ Product Thinking, Live Pitching, Technical Documentation
 ```
 
-The exact ownership can be assigned by the team.
-
-The important rule is that developers should minimize changes outside their
-feature boundary.
+Developers should minimize changes outside their feature boundary and coordinate via PRs whenever shared files change.
 
 ---
 
@@ -617,29 +625,29 @@ Keep infrastructure-specific logic inside shared infrastructure.
 
 The architecture is intentionally modular but not microservices-based.
 
-All features run inside one FastAPI application.
+All core services are unified inside one FastAPI gateway (`backend/main.py`), which includes feature routers directly as well as mounted sub-app routers from `workforce_orchestrator/main.py` and `pdna_service/main.py` (`flood_engine` can also run standalone via `backend/services/flood_engine/main.py`).
 
 ```text
-                 FastAPI
-                    │
-        ┌───────────┼───────────┐
-        ↓           ↓           ↓
-      SOS        Resources     News
-        │           │           │
-        └───────────┼───────────┘
-                    ↓
-              Shared Layer
-                    ↓
-          Supabase / External APIs
+                       FastAPI Gateway (backend/main.py)
+                                      │
+        ┌──────────────────┬──────────┴──────────┬──────────────────┐
+        ↓                  ↓                     ↓                  ↓
+   SOS / IVR / Reg   AI Decision & Twin   Resources / Audit   PDNA & Workforce
+        │                  │                     │                  │
+        └──────────────────┴──────────┬──────────┴──────────────────┘
+                                      ↓
+                    Shared Layer + Local SQLite Fallback
+                                      ↓
+                     Supabase (PostGIS) / External APIs
 ```
 
 This gives Sahayak:
 
-* One backend deployment.
+* One backend deployment (`uvicorn main:app` from `backend/`).
 * One application entry point.
 * Clear feature ownership.
 * Lower operational complexity.
-* Easier development for a five-person team.
+* Easier parallel development for a six-member team.
 
 Individual features remain modular internally without creating unnecessary
 deployment or infrastructure complexity.

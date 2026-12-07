@@ -33,15 +33,13 @@ New SOS inserted ➔ Supabase Realtime triggers FastAPI `ai_decision` ➔ Lyzr e
 
 ---
 
-## Scenario 3: Workforce Deployment
+## Scenario 3: Workforce Deployment & Resource Handover
 
-> Check this one with the team before pushing. It is based on the Workforce Console and Resource Ledger screens, not on the backend code.
-
-Approved dispatch ➔ Workforce Console ➔ Officer deployed to sector ➔ Resource & Equipment Ledger updates
+Workforce Console (`/admin/workforce`) ➔ `POST /api/v1/dispatch` & `PUT /api/v1/officers/{officer_id}/status` (`workforce_orchestrator`) ➔ In-Memory `DB_LOGS` audit entry + Resource Ledger `POST /api/v1/resources/dispatch/handover` (`resource_service`) ➔ `HANDOVER_EXECUTED` WebSocket broadcast
 
 | Step | What happens |
 |---|---|
-| 1 | The operator approves a dispatch (end of Scenario 2) |
-| 2 | The dispatch appears in the Workforce Console |
-| 3 | An officer is assigned and deployed to the sector |
-| 4 | The Resource & Equipment Ledger reflects the equipment in use |
+| 1 | The Workforce Console (`frontend/src/components/workforce_portal/`) fetches active officers (`GET /api/v1/officers`), incidents (`GET /api/v1/incidents`), and SOS requests (`GET /api/v1/sos-requests`) from `backend/services/workforce_orchestrator/main.py` |
+| 2 | To reassign an officer's sector or duty status, the console calls `PUT /api/v1/officers/{officer_id}/status` (or `PUT /api/v1/officers/{officer_id}/offline` to set `Standby`), updating `DB_OFFICERS` and logging an entry in `DB_LOGS` |
+| 3 | To dispatch a team to an incident or SOS request, the console calls `POST /api/v1/dispatch` (`{ incidentId, assignedTeam }`), which sets `status = "Dispatched"` and `assignedTeam` on the matching record in `DB_INCIDENTS` or `DB_SOS` and prepends a `"Resource Lock & Unit Dispatched"` entry to `DB_LOGS` (`GET /api/v1/audit-logs`) |
+| 4 | Separately in the Resource Ledger (`/admin/resource-ledger`), executing an equipment handover calls `POST /api/v1/resources/dispatch/handover` (`backend/services/resource_service/router.py`), marking the item `assigned` in `FALLBACK_RESOURCES` and broadcasting `HANDOVER_EXECUTED` over `WS /api/v1/resources/ws/resources` (note: `workforce_orchestrator` is currently an in-memory service, and `GET /api/v1/resources/workforce/queue` is a stub returning `[]` until consolidated with PostGIS) |
