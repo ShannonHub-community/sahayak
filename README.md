@@ -45,14 +45,84 @@ Sahayak addresses all three phases with one connected pipeline, acting as an ext
 
 | Layer | Technology |
 |---|---|
-| Frontend | Next.js, TypeScript, MapLibre GL, Zustand |
+| Frontend | Next.js, TypeScript, MapLibre GL, Leaflet (`react-leaflet`), Zustand |
 | Backend | FastAPI (Python), microservice architecture |
 | Database | Supabase (PostgreSQL + PostGIS), SQLite (local edge fallback) |
 | ML | XGBoost (flood risk scoring) |
-| AI Reasoning | Lyzr AI (schema-constrained LLM inference), validated deterministically |
+| AI Reasoning | Lyzr AI (schema-constrained LLM inference) with `OPENAI_API_KEY` fallback, validated deterministically |
 | Realtime | Supabase Realtime, WebSockets |
 | Comms | Web Bluetooth (GATT), Web Audio API (DTMF), Sarvam AI (translation/TTS) |
 | Storage | Supabase Storage (damage report photos, magic-byte verified) |
+
+---
+
+## 🏛️ Architecture & Documentation
+
+![Sahayak System Architecture](docs/architecture/architecture_pic.png)
+
+- [System Architecture](docs/architecture/ARCHITECTURE.md) — Backend modular architecture, service boundaries, and database design
+- [Logical Workflows](docs/LOGICAL_WORKFLOWS.md) — End-to-end request and dispatch flows across blackout, AI dispatch, and workforce scenarios
+- [Demo Videos](docs/VIDEO_LINKS.md) — Walkthrough and live demo video links
+- [Team Contributions](docs/CONTRIBUTIONS.md) — Global ownership and module-level engineering breakdown
+
+---
+
+## 🛠️ Local Setup
+
+### Backend (FastAPI)
+
+From the repository root, move into `backend/`, create and activate a virtual environment, install dependencies, configure environment variables, and start the API server:
+
+```bash
+cd backend
+python -m venv .venv
+```
+
+Activate the virtual environment:
+
+```bash
+# Windows (PowerShell)
+.\.venv\Scripts\Activate.ps1
+
+# Windows (Git Bash)
+source .venv/Scripts/activate
+
+# macOS / Linux
+source .venv/bin/activate
+```
+
+Install dependencies and copy the environment template:
+
+```bash
+pip install -r requirements.txt
+cp .env.example .env
+```
+
+Update `backend/.env` with your keys (`SUPABASE_URL`, `SUPABASE_KEY`, `LYZR_API_KEY`, `OPENAI_API_KEY`, `SARVAM_API_KEY`, `CWC_RIVER_GAUGE_API`), then run the server from `backend/`:
+
+```bash
+uvicorn main:app --reload
+```
+
+The backend API will run on `http://localhost:8000` (health check: `GET /health` or `GET /api/health`).
+
+### Frontend (Next.js)
+
+In a separate terminal from the repository root, move into `frontend/`, install dependencies, copy the environment template, and start the dev server:
+
+```bash
+cd frontend
+npm install
+cp .env.example .env.local
+```
+
+Update `frontend/.env.local` (set `NEXT_PUBLIC_API_URL=http://localhost:8000` for local backend development along with `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`, and `NEXT_PUBLIC_MAPTILER_KEY`), then run:
+
+```bash
+npm run dev
+```
+
+The frontend will be available at `http://localhost:3000`.
 
 ---
 
